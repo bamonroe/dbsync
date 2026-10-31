@@ -16,14 +16,14 @@ lives, how to invoke it, and the non-obvious gotchas.
 
 ---
 
-## Android APK build + emulator (`/data/android`)
+## Android APK build + emulator (`/services/android`)
 
 If this project ships an Android app, **don't build it against the host toolchain** — a full
-containerized APK build pipeline already exists at **`/data/android`**. It is one front door
+containerized APK build pipeline already exists at **`/services/android`**. It is one front door
 for both building and running Android apps: a disposable JDK 21 + SDK builder container, and a
 headless Android 14 emulator you drive over `adb`.
 
-- **Where it lives:** `/data/android` (read its `README.md` and `CLAUDE.md` before using it)
+- **Where it lives:** `/services/android` (read its `README.md` and `CLAUDE.md` before using it)
 - **How to run it:**
   - `./build.sh <project-dir> [gradle-task]` — build an APK (default `:app:assembleDebug`)
   - `.claude/skills/android-dev/scripts/emulator.sh up|status` — start the emulator and wait
