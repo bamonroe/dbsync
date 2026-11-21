@@ -19,3 +19,15 @@ add_proposed_work = "Add proposed work as a new task rather than losing it."
 remove_dropped_items = "Remove dropped items with a one-line why."
 finish_work = "When a task is fully finished (built, tested, documented), run `scripts/todo.sh done <id>` to move it to FINISHED.toml."
 scope = "In bounds: a Linux Dropbox sync daemon driven by the long-poll notification endpoint. Out of bounds: webhooks or any publicly reachable server component, a GUI, and providers other than Dropbox."
+
+[[task]]
+id = "large-file-copied-into-the-watched-tree-is-not-uploaded-until-touched-again"
+title = "Large file copied into the watched tree is not uploaded until touched again"
+description = "Observed 2026-11-21 on the live daemon (container dbsync-dbsync-1, debounce_ms = 500). Two files were copied with cp into a new folder under /storage/dropbox ('Games for Andre/Tony Hawk's Pro Skater 2 (PS1)') in one command at about 15:44 UTC: a 463,239,919-byte .chd and a 524,288-byte .bin. The log shows a single 'pushed local changes uploaded=1' at 15:44:32 and that was the small .bin. The .chd was never uploaded: about 8 minutes later it was still absent from Dropbox (API search returned no match), the daemon was idle (container net I/O flat at about 1.45 MB sent), nothing further was logged, and 'dbsync failures' reported no recorded failures. Running touch on the file at about 15:52 UTC started the upload at once and it finished at 15:52:42 ('uploaded=1'), so the upload-session path itself works for this size. Hypothesis, NOT verified against the source: the debounce fires while cp is still writing the large file, the upload pass skips or drops it (unstable size/mtime, or the later write/close events are coalesced away), and nothing re-queues it, so the file stays unsynced silently until another filesystem event arrives. To investigate: reproduce by copying a file of a few hundred MB into the tree (slow enough that the write outlasts the debounce); trace what the watcher and the push pass do with a path whose content is still changing; decide the fix (e.g. wait for close-write or a stable size before uploading, or re-queue a path that changed during the pass) and add a regression test. Also consider whether a skipped-while-changing file should be visible in the log or in 'dbsync failures', since this one left no trace."
+status = "active"
+level = "scope"
+category = "bug"
+urgency = "normal"
+order = 10
+created = 2026-11-21
+tags = ["watcher", "upload"]
