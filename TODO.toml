@@ -19,15 +19,3 @@ add_proposed_work = "Add proposed work as a new task rather than losing it."
 remove_dropped_items = "Remove dropped items with a one-line why."
 finish_work = "When a task is fully finished (built, tested, documented), run `scripts/todo.sh done <id>` to move it to FINISHED.toml."
 scope = "In bounds: a Linux Dropbox sync daemon driven by the long-poll notification endpoint. Out of bounds: webhooks or any publicly reachable server component, a GUI, and providers other than Dropbox."
-
-[[task]]
-id = "local-files-added-or-changed-while-the-daemon-is-down-are-never-uploaded"
-title = "Local files added or changed while the daemon is down are never uploaded"
-description = "Found 2026-11-21 while fixing the new-directory watcher race. Startup runs the partial sweep, the initial pull and then starts the watcher; nothing appears to walk the local tree for files that are untracked or changed since the last run, so a file added while the daemon was stopped would stay local-only until something touches it. Comments in src/reconcile/mod.rs (around drop_vanished, 'the next local scan sees an untracked file and uploads it') and near line 886 assume such a scan exists. NOT verified by a test yet. To investigate: confirm with a test (stop, add a file, start, check it uploads); if missing, add a startup local scan after the initial pull that pushes untracked or changed files (the push path already skips unchanged ones cheaply by mtime/size), and fix those comments."
-status = "active"
-level = "scope"
-category = "bug"
-urgency = "normal"
-order = 10
-created = 2026-11-21
-tags = ["watcher", "upload"]

@@ -186,7 +186,16 @@ docker compose up -d dbsync       # detached
 Or, without a container, `cargo run -- run --config config.toml`.
 
 On startup the daemon applies everything the remote changed while it was down, then parks on
-the long-poll endpoint and watches the local directory. Logs go to stdout; raise verbosity
+the long-poll endpoint and watches the local directory. It then scans the local directory once
+and uploads every file added or edited while it was stopped (a `local scan complete` log line
+reports how many). Files are compared by size and modification time, so a restart with nothing
+changed uploads nothing. If a file was edited on both sides while the daemon was down, you get
+a conflicted copy (see [Conflicts](#conflicts)), not an overwrite.
+
+**The scan never deletes.** A file you removed locally while dbsync was stopped is *not*
+removed from Dropbox. An unmounted disk or an empty bind mount looks exactly like "everything
+was deleted", and acting on that would empty the account. Deletions made while the daemon is
+running are synced as usual. Logs go to stdout; raise verbosity
 with `RUST_LOG=debug`. `SIGINT` (Ctrl-C) or `SIGTERM` stops it after the operation in flight
 finishes, so the state file is never left describing a half-applied change.
 

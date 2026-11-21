@@ -17,8 +17,10 @@
 
 mod arrivals;
 mod debounce;
+mod scan;
 
 pub use debounce::Debouncer;
+pub use scan::local_files;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

@@ -13,11 +13,17 @@
 //!    changed while the daemon was down. Either way it ends with a cursor.
 //! 2. **Then long-poll**, on exactly that cursor, so the window between the
 //!    listing and the park is closed by the cursor rather than by luck.
-//! 3. **Then watch locally**, last, because the pull writes files and there is
-//!    no point in feeding our own downloads into the debouncer.
+//! 3. **Then watch locally**, after the pull, because the pull writes files and
+//!    there is no point in feeding our own downloads into the debouncer.
+//! 4. **Then scan locally** ([`scan`]), uploading whatever was added or edited
+//!    while the daemon was down — inotify never reports those. After the pull,
+//!    so a remote edit is applied (and a local one preserved) before we push
+//!    over it; after the watcher, so a file that changes *during* the scan
+//!    still raises its own event instead of falling into a gap between the two.
 //!
 //! [`Longpoll`]: crate::notify::Longpoll
 
+mod scan;
 mod shutdown;
 mod sync;
 
@@ -62,6 +68,7 @@ pub async fn run(config: &Config) -> Result<Summary> {
     let (_watcher, batches) =
         watcher::watch(&config.local_root, quiet, Some(reconciler.db_path()))?;
     tracing::info!(debounce_ms = config.watcher.debounce_ms, "watching locally");
+    startup_scan(&mut reconciler, &config.local_root).await;
 
     let summary = sync::run(
         &mut reconciler,
@@ -146,6 +153,25 @@ async fn initial_pull<S: RemoteSource + RemoteSink + Sync>(
         "initial pull did not finish; resuming from the saved cursor on the next change"
     );
     Ok(())
+}
+
+/// Run the startup scan, logging what it did.
+///
+/// A failed scan is not worth refusing to start over: the live watcher still
+/// works, and the next restart scans again.
+async fn startup_scan<S: RemoteSource + RemoteSink + Sync>(
+    reconciler: &mut Reconciler<S>,
+    root: &std::path::Path,
+) {
+    match scan::local_changes(reconciler, root).await {
+        Ok(push) => tracing::info!(
+            uploaded = push.uploaded,
+            conflicted = push.conflicted,
+            failed = push.recorded,
+            "local scan complete"
+        ),
+        Err(error) => tracing::warn!(%error, "local scan did not finish"),
+    }
 }
 
 /// Say out loud what is missing, so a failed file is never silently absent.

@@ -392,9 +392,22 @@ so this is the only part that needs a real account.
 Startup order is load-bearing. The daemon **pulls first**, before anything is watched: a first
 run has no cursor, so that pull is the full listing that produces one, and a later run applies
 whatever changed while it was down. Only then does it long-poll, on exactly that cursor, which
-is what closes the window between the listing and the park. The local watcher starts last,
-because the pull writes files and there is nothing to gain from feeding our own downloads into
-the debouncer.
+is what closes the window between the listing and the park. The local watcher starts after
+the pull, because the pull writes files and there is nothing to gain from feeding our own
+downloads into the debouncer.
+
+Last comes the **startup scan** (`daemon::scan`). inotify reports only what happens while it
+watches, so a file added or edited while the daemon was stopped would otherwise never be
+uploaded. The scan lists every user file (`watcher::local_files`, using the watcher's own
+filters so the two cannot disagree about what counts) and hands the list to `Reconciler::push`,
+which skips unchanged files on size and mtime before reading anything. It runs after the pull,
+so remote edits are applied first: a file edited on both sides is preserved by the pull's
+conflict check or refused on `update(rev)`, never clobbered. It runs after the watcher
+subscribes, so a file that changes during the scan raises its own event rather than falling
+into a gap. It **only uploads**: a tracked file missing from disk is not deleted remotely,
+because an unmounted disk or an emptied bind mount is indistinguishable from "the user deleted
+everything", and a scan that believed it would wipe the account. A failed scan is logged and
+the daemon carries on; the live watcher still works and the next restart scans again.
 
 Both directions then run in **one** task. `Reconciler` owns the state database and is taken by
 `&mut`, so a pull and a push cannot overlap — the select loop in `src/daemon/sync.rs` is what
@@ -472,8 +485,10 @@ implementation yet.
 | `src/reconcile/testing.rs` | Test-only: the `FakeRemote` account, the shared `Fixture`, and the entry/page builders every reconcile test stages from | done |
 | `src/watcher/mod.rs` | inotify subscription, filtering, and batch emission | done |
 | `src/watcher/debounce.rs` | Per-path quiet-period coalescing | done |
+| `src/watcher/scan.rs` | Listing every user file under the root, with the watcher's filters, for the startup scan | done |
 | `src/watcher/arrivals.rs` | Walking a directory that was created or moved in, for the files inotify never reported | done |
 | `src/daemon/mod.rs` | Building the components from config and the startup order | done |
+| `src/daemon/scan.rs` | The startup scan: uploading what changed locally while the daemon was down | done |
 | `src/daemon/sync.rs` | The one loop that serialises pulls and pushes | done |
 | `src/daemon/shutdown.rs` | SIGINT/SIGTERM as a single shutdown future | done |
 

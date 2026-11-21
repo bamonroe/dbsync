@@ -130,6 +130,13 @@ impl<S: RemoteSource + RemoteSink + Sync> Reconciler<S> {
         &self.state
     }
 
+    /// The remote this reconciler talks to, so a test outside this module can
+    /// see what reached it.
+    #[cfg(test)]
+    pub(crate) fn source(&self) -> &S {
+        &self.source
+    }
+
     /// Where the state snapshot lives, so the watcher can ignore everything
     /// the database writes when it sits inside the synced folder.
     pub fn db_path(&self) -> &std::path::Path {
@@ -430,9 +437,10 @@ impl<S: RemoteSource + RemoteSink + Sync> Reconciler<S> {
         for path in vanished {
             let local = self.paths.to_local(&path)?;
             // A never-uploaded local edit must not be destroyed by a remote
-            // delete. Keep the bytes and forget the entry: the next local scan
-            // sees an untracked file and uploads it, same as the download path
-            // preserving a diverged file.
+            // delete. Keep the bytes and forget the entry: the startup scan
+            // (`daemon::scan`) sees an untracked file and uploads it, same as
+            // the download path preserving a diverged file. Nothing raises an
+            // event for it before then, so that is at the next restart.
             if conflict::has_local_edit(&self.state, &path, &local, None).await? {
                 tracing::warn!(
                     path = %local.display(),
@@ -883,7 +891,7 @@ mod tests {
             std::fs::read(fixture.local("a.txt")).unwrap(),
             b"a never-uploaded local edit"
         );
-        // Untracked now, so the next local scan uploads it back.
+        // Untracked now, so the next startup scan uploads it back.
         assert!(fixture.applier.state().get("/a.txt").is_none());
     }
 
