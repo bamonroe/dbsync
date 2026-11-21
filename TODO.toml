@@ -19,15 +19,3 @@ add_proposed_work = "Add proposed work as a new task rather than losing it."
 remove_dropped_items = "Remove dropped items with a one-line why."
 finish_work = "When a task is fully finished (built, tested, documented), run `scripts/todo.sh done <id>` to move it to FINISHED.toml."
 scope = "In bounds: a Linux Dropbox sync daemon driven by the long-poll notification endpoint. Out of bounds: webhooks or any publicly reachable server component, a GUI, and providers other than Dropbox."
-
-[[task]]
-id = "large-file-copied-into-the-watched-tree-is-not-uploaded-until-touched-again"
-title = "New file in a freshly created folder is sometimes not uploaded until touched again"
-description = "Two observations on 2026-11-21 on the live daemon (container dbsync-dbsync-1, debounce_ms = 500). In both, a file in a folder created moments earlier was never uploaded, nothing was logged about it, 'dbsync failures' was empty, and touching the file made it upload at once. (1) About 15:44 UTC: mkdir -p of a new two-level folder ('Games for Andre/Tony Hawk's Pro Skater 2 (PS1)') followed in the same command by cp of a 463,239,919-byte .chd and then a 524,288-byte .bin. Log: one 'pushed local changes uploaded=1' at 15:44:32, which was the .bin. The .chd was still absent from Dropbox about 8 minutes later with the daemon idle; touch at about 15:52 started the upload, finished 15:52:42, so the upload-session path works at this size. (2) 16:03:00 UTC: 'cp -rL --reflink=auto' of a folder holding two small files (24 bytes and 300,000 bytes) into a new path dbshare/06b9e8/dbshare-test. Log: 'uploaded=0' at 16:03:01, 'uploaded=1' at 16:03:02, then nothing until the second file was touched 90 s later ('uploaded=1' at 16:04:43). Observation (2) rules out the first guess that this needs a large file still being written when the debounce fires: the copy was a reflink of 300 KB and complete within milliseconds. What the two share is a folder created immediately before its files, so a race between registering the watch on a new directory and the files appearing in it is the leading hypothesis, NOT verified against the source. It is intermittent: three other tries the same day uploaded everything (mkdir then three 50 KB files written by a shell loop, with and without a 3 s pause after mkdir; and a second dbshare run of two files into a new folder). To investigate: read how the watcher handles a directory-create event (does it scan the new directory after adding the watch, and can that scan race with a pass already in flight?); reproduce with a tight loop of 'cp -r' of a small folder into the tree, checking the remote listing each time; fix and add a regression test. Also decide whether a path seen locally but not uploaded should show up in the log or in 'dbsync failures', since both cases left no trace. Note: ~/claude_home/dbshare works around this by touching files that stay missing from the remote listing, so it will mask the bug for shares made through it."
-status = "active"
-level = "scope"
-category = "bug"
-urgency = "normal"
-order = 10
-created = 2026-11-21
-tags = ["watcher", "upload"]

@@ -311,6 +311,19 @@ been quiet for `watcher.debounce_ms`. Debouncing is not cosmetic: one editor sav
 create, several writes, a rename, and a chmod, and uploading each would race with itself.
 Our own partial downloads and the state database are filtered out before anything is emitted.
 
+**A directory that arrives whole is walked.** inotify has no recursive mode; the `notify` crate
+emulates one by adding a watch on each new directory *after* reporting it, and it never reports
+what was already inside. So the files of a folder moved in from elsewhere, or written by a
+`cp` straight after a `mkdir -p`, produce no event at all, and the directory's own path is
+useless to the uploader (Dropbox creates folders implicitly). Left alone, those files stayed
+unsynced, with nothing logged, until something touched them. `watcher::arrivals` therefore
+remembers every path that was created or moved in, and when one turns out to be a directory as
+it settles, adds every regular file below it to the batch (same filters, symlinks not followed,
+walked on the blocking pool). The walk is limited to arrivals on purpose: a `chmod -R` touches
+every directory, and rescanning the subtree for each would be quadratic. A file the walk finds
+that still has events pending is left to them, so a copy still being written is not uploaded
+torn first.
+
 A download streams to a `.dbsync-partial` sibling of its destination and is renamed into place
 only once complete, so a torn file is never visible and the watcher never uploads one back.
 The sibling placement is deliberate: `rename` is atomic only within a filesystem, so staging
@@ -459,6 +472,7 @@ implementation yet.
 | `src/reconcile/testing.rs` | Test-only: the `FakeRemote` account, the shared `Fixture`, and the entry/page builders every reconcile test stages from | done |
 | `src/watcher/mod.rs` | inotify subscription, filtering, and batch emission | done |
 | `src/watcher/debounce.rs` | Per-path quiet-period coalescing | done |
+| `src/watcher/arrivals.rs` | Walking a directory that was created or moved in, for the files inotify never reported | done |
 | `src/daemon/mod.rs` | Building the components from config and the startup order | done |
 | `src/daemon/sync.rs` | The one loop that serialises pulls and pushes | done |
 | `src/daemon/shutdown.rs` | SIGINT/SIGTERM as a single shutdown future | done |

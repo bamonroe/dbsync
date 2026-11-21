@@ -11,11 +11,16 @@
 //!
 //! - our own partial downloads (see [`crate::api::is_partial`]), and
 //! - the state database, if it happens to live inside the synced folder.
+//!
+//! One thing is *added*: the files inside a directory that arrived whole, which
+//! inotify never reports (see [`arrivals`]).
 
+mod arrivals;
 mod debounce;
 
 pub use debounce::Debouncer;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -75,17 +80,21 @@ async fn batch(
     state: Option<StateFilter>,
 ) {
     let mut debouncer = Debouncer::new(quiet);
+    // Paths that were created or moved in, and so may be directories with
+    // contents nobody reported. Held until the path is released.
+    let mut arrived = HashSet::new();
     loop {
         // With nothing pending there is no deadline to wake for, so park on the
         // event stream alone rather than spinning on a timer.
         let deadline = debouncer.next_deadline();
         tokio::select! {
             event = raw.recv() => match event {
-                Some(event) => note(&mut debouncer, event, state.as_ref()),
+                Some(event) => note(&mut debouncer, &mut arrived, event, state.as_ref()),
                 None => return,
             },
             () = sleep_until(deadline), if deadline.is_some() => {
                 let ready = debouncer.take_ready(tokio::time::Instant::now());
+                let ready = with_arrived_contents(ready, &mut arrived, &debouncer, state.as_ref()).await;
                 if !ready.is_empty() && batches.send(ready).await.is_err() {
                     return;
                 }
@@ -102,15 +111,24 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
     }
 }
 
-fn note(debouncer: &mut Debouncer, event: RawEvent, state: Option<&StateFilter>) {
+fn note(
+    debouncer: &mut Debouncer,
+    arrived: &mut HashSet<PathBuf>,
+    event: RawEvent,
+    state: Option<&StateFilter>,
+) {
     let now = tokio::time::Instant::now();
     match event {
         Ok(event) => {
+            let arrival = arrivals::is_arrival(&event.kind);
             for path in event
                 .paths
                 .into_iter()
                 .filter(|path| is_interesting(path, state))
             {
+                if arrival {
+                    arrived.insert(path.clone());
+                }
                 debouncer.note(path, now);
             }
         }
@@ -118,6 +136,40 @@ fn note(debouncer: &mut Debouncer, event: RawEvent, state: Option<&StateFilter>)
         // take the daemon down; the next full pull will catch anything missed.
         Err(error) => tracing::warn!(%error, "filesystem watch error"),
     }
+}
+
+/// Add to `ready` every file below the directories in it that arrived whole.
+///
+/// A file the walk finds that still has events pending is left out: it is
+/// being written right now and will be released by its own events once it
+/// settles, so uploading it here would only send a torn copy first.
+async fn with_arrived_contents(
+    mut ready: Vec<PathBuf>,
+    arrived: &mut HashSet<PathBuf>,
+    debouncer: &Debouncer,
+    state: Option<&StateFilter>,
+) -> Vec<PathBuf> {
+    let walk: Vec<PathBuf> = ready
+        .iter()
+        .filter(|path| arrived.remove(*path))
+        .cloned()
+        .collect();
+    if walk.is_empty() {
+        return ready;
+    }
+    let found = match crate::blocking::run(move || Ok(arrivals::files_under(&walk))).await {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::warn!(%error, "could not walk a newly arrived directory");
+            return ready;
+        }
+    };
+    let mut seen: HashSet<PathBuf> = ready.iter().cloned().collect();
+    ready.extend(found.into_iter().filter(|path| {
+        is_interesting(path, state) && !debouncer.is_pending(path) && seen.insert(path.clone())
+    }));
+    ready.sort();
+    ready
 }
 
 /// Is this path a user edit we should care about?
@@ -236,6 +288,113 @@ mod tests {
             .expect("the burst should produce a batch")
             .unwrap();
         assert_eq!(batch.len(), 1);
+    }
+
+    /// Wait for batches until every one of `names` has appeared, failing after
+    /// a few seconds. Returns everything seen.
+    async fn collect_until(
+        batches: &mut mpsc::Receiver<LocalBatch>,
+        names: &[&str],
+    ) -> Vec<PathBuf> {
+        let mut seen = Vec::new();
+        let all_seen = |seen: &[PathBuf]| {
+            names
+                .iter()
+                .all(|name| seen.iter().any(|p| p.ends_with(name)))
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !all_seen(&seen) {
+            match tokio::time::timeout_at(deadline, batches.recv()).await {
+                Ok(Some(batch)) => seen.extend(batch),
+                _ => panic!("never saw all of {names:?}; saw {seen:?}"),
+            }
+        }
+        seen
+    }
+
+    /// A directory that arrives already full — moved in from outside the tree —
+    /// has files inotify never reports, because the watch on the directory is
+    /// added only after the directory itself is reported. Every one of those
+    /// files must still come out in a batch, or it is never uploaded.
+    #[tokio::test]
+    async fn the_files_of_a_directory_moved_in_whole_are_emitted() {
+        let outside = tempfile::tempdir().unwrap();
+        let staged = outside.path().join("album");
+        std::fs::create_dir_all(staged.join("disc 2")).unwrap();
+        std::fs::write(staged.join("one.bin"), b"1").unwrap();
+        std::fs::write(staged.join("disc 2/two.bin"), b"2").unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let (_watcher, mut batches) = watch(root.path(), Duration::from_millis(50), None).unwrap();
+        std::fs::rename(&staged, root.path().join("album")).unwrap();
+
+        collect_until(&mut batches, &["album/one.bin", "album/disc 2/two.bin"]).await;
+    }
+
+    /// The filters still apply to what the walk finds: a partial download
+    /// inside an arrived directory is not a user edit.
+    #[tokio::test]
+    async fn partials_inside_an_arrived_directory_are_still_ignored() {
+        let outside = tempfile::tempdir().unwrap();
+        let staged = outside.path().join("incoming");
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::write(staged.join("a.txt"), b"a").unwrap();
+        std::fs::write(staged.join("b.txt.dbsync-partial"), b"b").unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let (_watcher, mut batches) = watch(root.path(), Duration::from_millis(50), None).unwrap();
+        std::fs::rename(&staged, root.path().join("incoming")).unwrap();
+
+        let seen = collect_until(&mut batches, &["incoming/a.txt"]).await;
+        assert!(!seen.iter().any(|path| crate::api::is_partial(path)));
+    }
+
+    /// A file the walk finds that is still being written is left to its own
+    /// events, and a path already in the batch is not listed twice.
+    #[tokio::test]
+    async fn the_walk_skips_pending_files_and_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("new");
+        std::fs::create_dir(&new).unwrap();
+        for name in ["done", "writing", "reported"] {
+            std::fs::write(new.join(name), b"x").unwrap();
+        }
+        let mut debouncer = Debouncer::new(Duration::from_secs(1));
+        debouncer.note(new.join("writing"), tokio::time::Instant::now());
+        let mut arrived = HashSet::from([new.clone()]);
+
+        let ready = vec![new.clone(), new.join("reported")];
+        let ready = with_arrived_contents(ready, &mut arrived, &debouncer, None).await;
+
+        assert_eq!(
+            ready,
+            vec![new.clone(), new.join("done"), new.join("reported")]
+        );
+        assert!(
+            arrived.is_empty(),
+            "a released path is no longer an arrival"
+        );
+    }
+
+    /// The live-daemon case: `mkdir -p` and then files written straight into
+    /// the new directories, faster than the watch on them can be added. Run
+    /// many times, since any one try may win the race by luck.
+    #[tokio::test]
+    async fn files_written_straight_into_a_new_directory_are_emitted() {
+        let root = tempfile::tempdir().unwrap();
+        let (_watcher, mut batches) = watch(root.path(), Duration::from_millis(50), None).unwrap();
+
+        let mut expected = Vec::new();
+        for round in 0..20 {
+            let deep = root.path().join(format!("r{round}/inner"));
+            std::fs::create_dir_all(&deep).unwrap();
+            for name in ["a.bin", "b.bin"] {
+                std::fs::write(deep.join(name), b"x").unwrap();
+                expected.push(format!("r{round}/inner/{name}"));
+            }
+        }
+        let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+        collect_until(&mut batches, &expected).await;
     }
 
     #[tokio::test]

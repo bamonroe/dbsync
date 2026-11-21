@@ -9,7 +9,7 @@
 //! this testable without sleeping.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -57,6 +57,11 @@ impl Debouncer {
         let mut ready = ready;
         ready.sort();
         ready
+    }
+
+    /// Is `path` still waiting out its quiet period?
+    pub fn is_pending(&self, path: &Path) -> bool {
+        self.pending.contains_key(path)
     }
 
     pub fn is_empty(&self) -> bool {
