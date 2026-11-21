@@ -19,3 +19,15 @@ add_proposed_work = "Add proposed work as a new task rather than losing it."
 remove_dropped_items = "Remove dropped items with a one-line why."
 finish_work = "When a task is fully finished (built, tested, documented), run `scripts/todo.sh done <id>` to move it to FINISHED.toml."
 scope = "In bounds: a Linux Dropbox sync daemon driven by the long-poll notification endpoint. Out of bounds: webhooks or any publicly reachable server component, a GUI, and providers other than Dropbox."
+
+[[task]]
+id = "decide-how-to-sync-files-deleted-locally-while-the-daemon-was-down"
+title = "Decide how to sync files deleted locally while the daemon was down"
+description = "The startup scan (src/daemon/scan.rs, added 2026-11-21) deliberately only uploads: a tracked file missing from disk at startup is left alone on Dropbox, because an unmounted disk or an emptied bind mount looks exactly like the user deleting everything. The cost is that a deletion made while dbsync was stopped is never propagated, and with a cursor-based pull the file is not re-downloaded either, so local and remote silently disagree. Options: propagate deletions only when the root looks sane (e.g. most tracked files still present, or a marker file in the root), and refuse with a loud warning otherwise; or re-download missing files instead. Pick one, test both the propagate and the refuse paths."
+status = "active"
+level = "scope"
+category = "feature"
+urgency = "low"
+order = 10
+created = 2026-11-21
+tags = ["startup", "upload"]
