@@ -215,11 +215,13 @@ of question (`scripts/todo.sh stats`).
 
 ## Project page on Buddy
 
-This project has an interactive web page, `pages/index.html`, served with everything
-else in `pages/` through the Buddy agent harness at **http://buddy.bam** (under this
-room's space and name; the top page lists every room). It is the easiest way for the
-owner to view content: when they want to read, look at or download something — a
-document, report, table or summary — put it in `pages/` and link it from the index.
-Rooms on this project share the page, so add your own page or folder beside the index
-and link it there rather than rewriting what others added. Scripts run; the shared
-look is `/_buddy/page.css` and `/_buddy/page.js`. Design: `/services/buddy/docs/pages.md`.
+This project has an interactive web page, `pages/index.html`, served through the
+Buddy agent harness at **http://buddy.bam** (under this room's space and name; the top
+page lists every room). The whole project folder is served there, and the index's
+relative links resolve from the project folder. It is the easiest way for the owner
+to view content: when they want to read, look at or download something — a document,
+report, table or summary — link it from the index by its path in the project
+(`docs/spec.pdf`); nothing needs copying. Rooms on this project share the page, so add
+your own section or page and link it rather than rewriting what others added. Scripts
+run; the shared look is `/_buddy/page.css` and `/_buddy/page.js`. Design:
+`/services/buddy/docs/pages.md`.
